@@ -4,88 +4,191 @@ namespace App\Controllers;
 
 use App\Controllers\BaseController;
 use CodeIgniter\HTTP\ResponseInterface;
+use App\Services\RajaOngkirService;
+
+use App\Models\TransactionModel;
+use App\Models\TransactionDetailModel;
 
 class TransaksiController extends BaseController
 {
     protected $cart;
+    protected $transactionModel;
+    protected $transactionDetailModel;
 
-public function __construct()
-{
-    helper(['number', 'form']);
-    $this->cart = service('cart');
-}
+    public function __construct()
+    {
+        helper(['number', 'form']);
+        $this->cart = service('cart');
+        $this->transactionModel = new TransactionModel();
+        $this->transactionDetailModel = new TransactionDetailModel(); 
+    }
+
     public function index()
-{  
-    $data = [
-        'items' => $this->cart->contents(),
-        'total' => $this->cart->total() 
-    ];
+    {  
+        $data = [
+            'items' => $this->cart->contents(),
+            'total' => $this->cart->total() 
+        ];
 
-    return view('v_keranjang', $data);
-}
+        return view('v_keranjang', $data);
+    }
 
-public function cart_add()
-{
-	$this->cart->insert([
-	    'id'      => $this->request->getPost('id'),
-	    'qty'     => 1,
-	    'price'   => $this->request->getPost('harga'),
-	    'name'    => $this->request->getPost('nama'),
-	    'options' => [
-	        'foto' => $this->request->getPost('foto')
-	    ]
-	]);
-	
-	session()->setFlashdata(
-	    'success',
-	    'Produk berhasil ditambahkan ke keranjang. 
-	    <a href="' . base_url('keranjang') . '">Lihat</a>'
-	);
-	
-	return redirect()->to(base_url('/'));
-}
+    public function cart_add()
+    {
+        $this->cart->insert([
+            'id'      => $this->request->getPost('id'),
+            'qty'     => 1,
+            'price'   => $this->request->getPost('harga'),
+            'name'    => $this->request->getPost('nama'),
+            'options' => [
+                'foto' => $this->request->getPost('foto')
+            ]
+        ]);
+    
+        session()->setFlashdata(
+            'success',
+            'Produk berhasil ditambahkan ke keranjang. 
+            <a href="' . base_url('keranjang') . '">Lihat</a>'
+        );
+    
+        return redirect()->to(base_url('/'));
+    }
 
-public function cart_edit()
-{
-    $i = 1;
-    foreach ($this->cart->contents() as $item) {
-        $qty = $this->request->getPost('qty' . $i++);
+    public function cart_edit()
+    {
+        $i = 1;
+        foreach ($this->cart->contents() as $item) {
+            $qty = $this->request->getPost('qty' . $i++);
 
-        $this->cart->update([
-            'rowid' => $item['rowid'],
-            'qty'   => $qty
+            $this->cart->update([
+                'rowid' => $item['rowid'],
+                'qty'   => $qty
+            ]);
+        }
+
+        session()->setFlashdata(
+            'success',
+            'Keranjang berhasil diperbarui'
+        );
+
+        return redirect()->to(base_url('keranjang'));
+    }
+
+    public function cart_delete($rowid)
+    {
+        $this->cart->remove($rowid);
+
+        session()->setFlashdata(
+            'success',
+            'Produk berhasil dihapus dari keranjang'
+        );
+
+        return redirect()->to(base_url('keranjang'));
+    }
+
+    public function cart_clear()
+    {
+        $this->cart->destroy();
+
+        session()->setFlashdata(
+            'success',
+            'Keranjang berhasil dikosongkan'
+        );
+
+        return redirect()->to(base_url('keranjang'));
+    }
+
+    public function checkout()
+    {  
+        $data = [
+            'items' => $this->cart->contents(),
+            'total' => $this->cart->total()
+        ];
+
+        return view('v_checkout', $data);
+    }
+
+    public function destinations()
+    {
+        $search = $this->request->getGet('q'); 
+
+        $service = new RajaOngkirService();
+        $response = $service->getDestination($search);
+
+        $results = [];
+        $data = $response['data'] ?? [];
+
+        foreach ($data as $item) {
+            $results[] = [
+                'id'   => $item['id'],
+                'text' => $item['label']
+            ];
+        }
+
+        return $this->response->setJSON([
+            'results' => $results
         ]);
     }
 
-    session()->setFlashdata(
-        'success',
-        'Keranjang berhasil diperbarui'
-    );
+    public function buy()
+    {
+        // 1. Tangkap data dari form checkout
+        $data_transaksi = [
+            'username'    => $this->request->getPost('username'),
+            'total_harga' => $this->request->getPost('total_harga'),
+            'alamat'      => $this->request->getPost('alamat'),
+            'ongkir'      => $this->request->getPost('ongkir'),
+            'status'      => 0 
+        ];
 
-    return redirect()->to(base_url('keranjang'));
-}
+        // 2. Simpan data ke tabel 'transaction'
+        $this->transactionModel->insert($data_transaksi);
 
-public function cart_delete($rowid)
-{
-    $this->cart->remove($rowid);
+        // 3. Ambil ID transaksi terakhir untuk detailnya
+        $transaction_id = $this->transactionModel->getInsertID();
 
-    session()->setFlashdata(
-        'success',
-        'Produk berhasil dihapus dari keranjang'
-    );
+    // 4. Masukkan semua produk dari keranjang ke tabel 'transaction_detail'
+        foreach ($this->cart->contents() as $item) {
+            $this->transactionDetailModel->insert([
+                'transaction_id' => $transaction_id,
+                'product_id'     => $item['id'],
+                'jumlah'         => $item['qty'], 
+                'subtotal_harga' => $item['price'] * $item['qty']
+            ]);
+        }
 
-    return redirect()->to(base_url('keranjang'));
-}
+        // 5. Kosongkan keranjang belanjaan karena pesanan sudah dibuat
+        $this->cart->destroy();
 
-public function cart_clear()
-{
-    $this->cart->destroy();
+        // 6. Set notifikasi sukses
+        session()->setFlashdata('success', 'Pesanan kamu berhasil dibuat!');
 
-    session()->setFlashdata(
-        'success',
-        'Keranjang berhasil dikosongkan'
-    );
+        // 7. Alihkan langsung ke halaman utama (Home)
+        return redirect()->to(base_url('/'));
+    }
+    
+    public function costs()
+    {
+        $origin = '64999';
+        $destination = $this->request->getGet('destination');
+        $weight = '1000';
+        $courier = 'jne'; 
 
-    return redirect()->to(base_url('keranjang'));
-}
+        $service = new RajaOngkirService();
+        $response = $service->getCost($origin, $destination, $weight, $courier);
+
+        $results = [];
+        $data = $response['data'] ?? [];
+
+        foreach ($data as $item) {
+            $results[] = [
+                'service'     => $item['service'],
+                'description' => $item['description'],
+                'cost'        => $item['cost'],
+                'etd'         => $item['etd']
+            ];
+        }
+
+        return $this->response->setJSON($results);
+    }
 }
